@@ -1,0 +1,254 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DATABASE_DIRECT_URL")
+}
+
+// ─── ENUMS ────────────────────────────────────────────────────────────────────
+
+enum UserRole {
+  PATIENT
+  DOCTOR
+  ADMIN
+  SUPER_ADMIN
+}
+
+enum ConsultationStatus {
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+enum PaymentStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
+enum PaymentMethod {
+  UPI
+  CARD
+  NET_BANKING
+  WALLET
+}
+
+enum AuditAction {
+  CREATE
+  READ
+  UPDATE
+  DELETE
+  LOGIN
+  LOGOUT
+  LOGIN_FAILED
+  MFA_ENABLED
+  MFA_DISABLED
+  BOOKING_CREATED
+  BOOKING_CANCELLED
+  PRESCRIPTION_CREATED
+  PRESCRIPTION_UPDATED
+  ROLE_CHANGED
+  PASSWORD_CHANGED
+  PASSWORD_RESET_REQUESTED
+}
+
+enum DataClassification {
+  PUBLIC
+  INTERNAL
+  CONFIDENTIAL
+  RESTRICTED
+}
+
+// ─── CORE TABLES ──────────────────────────────────────────────────────────────
+
+model User {
+  id            String   @id @default(cuid())
+  email         String   @unique
+  passwordHash  String
+  role          UserRole @default(PATIENT)
+  isActive      Boolean  @default(true)
+  isMfaEnabled  Boolean  @default(false)
+  mfaSecret     String?  @db.VarChar(64)
+  lastLoginAt   DateTime?
+  failedAttempts Int     @default(0)
+  lockedUntil   DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  profile          Profile?
+  doctor           Doctor?
+  consultations    Consultation[]
+  prescriptions    Prescription[]
+  auditLogs        AuditLog[]
+
+  @@map("users")
+  @@index([email])
+  @@index([role])
+  @@index([isActive])
+}
+
+model Profile {
+  id          String   @id @default(cuid())
+  userId      String   @unique
+  firstName   String   @db.VarChar(100)
+  lastName    String   @db.VarChar(100)
+  phone       String?  @db.VarChar(20)
+  dateOfBirth DateTime?
+  gender      String?  @db.VarChar(20)
+  address     Json?
+  avatarUrl   String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("profiles")
+  @@index([firstName, lastName])
+  @@index([phone])
+}
+
+model Doctor {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  specialization  String   @db.VarChar(200)
+  licenseNumber   String   @db.VarChar(100)
+  experienceYears Int
+  bio             String?  @db.Text
+  consultationFee Int
+  rating          Float    @default(0.0)
+  totalReviews    Int      @default(0)
+  isVerified      Boolean  @default(false)
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user               User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  availabilitySlots  AvailabilitySlot[]
+  consultations      Consultation[]
+
+  @@map("doctors")
+  @@index([specialization])
+  @@index([isActive, isVerified])
+  @@index([rating])
+}
+
+model AvailabilitySlot {
+  id         String   @id @default(cuid())
+  doctorId   String
+  date       DateTime @db.Date
+  startTime  DateTime
+  endTime    DateTime
+  isBooked   Boolean  @default(false)
+  isBlocked  Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  doctor       Doctor        @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  consultation Consultation?
+
+  @@map("availability_slots")
+  @@unique([doctorId, date, startTime], name: "slot_doctor_date_start_uniq")
+  @@index([doctorId, date])
+  @@index([isBooked])
+  @@index([date])
+}
+
+model Consultation {
+  id                  String             @id @default(cuid())
+  patientId           String
+  doctorId            String
+  slotId              String?            @unique
+  status              ConsultationStatus @default(SCHEDULED)
+  scheduledAt         DateTime
+  startedAt           DateTime?
+  endedAt             DateTime?
+  notes               String?            @db.Text
+  diagnosis           String?            @db.Text
+  followUpRecommended Boolean            @default(false)
+  cancellationReason  String?            @db.Text
+  idempotencyKey      String?            @unique
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  patient      User              @relation(fields: [patientId], references: [id])
+  doctor       Doctor            @relation(fields: [doctorId], references: [id])
+  slot         AvailabilitySlot? @relation(fields: [slotId], references: [id])
+  prescription Prescription?
+  payment      Payment?
+
+  @@map("consultations")
+  @@index([patientId, status])
+  @@index([doctorId, scheduledAt])
+  @@index([status, scheduledAt])
+  @@index([idempotencyKey])
+}
+
+model Prescription {
+  id             String   @id @default(cuid())
+  consultationId String   @unique
+  doctorId       String
+  patientId      String
+  medications    Json
+  notes          String?  @db.Text
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  consultation Consultation @relation(fields: [consultationId], references: [id], onDelete: Cascade)
+  doctor        User         @relation(fields: [doctorId], references: [id])
+
+  @@map("prescriptions")
+  @@index([patientId])
+  @@index([doctorId])
+}
+
+model Payment {
+  id              String        @id @default(cuid())
+  consultationId  String        @unique
+  patientId       String
+  amount          Int
+  method          PaymentMethod
+  status          PaymentStatus @default(PENDING)
+  gatewayRef      String?       @db.VarChar(255)
+  idempotencyKey  String?       @unique
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  consultation Consultation @relation(fields: [consultationId], references: [id], onDelete: Cascade)
+
+  @@map("payments")
+  @@index([patientId])
+  @@index([status])
+  @@index([idempotencyKey])
+}
+
+// ─── AUDIT LOG ────────────────────────────────────────────────────────────────
+
+model AuditLog {
+  id              String            @id @default(cuid())
+  userId          String?
+  action          AuditAction
+  resourceType    String            @db.VarChar(100)
+  resourceId      String            @db.VarChar(255)
+  ipAddress       String?           @db.VarChar(45)
+  userAgent       String?           @db.Text
+  requestPayload  Json?
+  responsePayload Json?
+  classification  DataClassification @default(INTERNAL)
+  createdAt       DateTime          @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@map("audit_logs")
+  @@index([userId, createdAt])
+  @@index([resourceType, resourceId])
+  @@index([action, createdAt])
+}

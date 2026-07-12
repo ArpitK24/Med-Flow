@@ -1,0 +1,15 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # ─── Application Metrics ──────────────────────────────────────────────────────
+  # The NestJS app exposes OpenTelemetry Prometheus metrics at /metrics
+  # when OTEL_EXPORTER_PROMETHEUS_HOST and OTEL_EXPORTER_PROMETHEUS_PORT are set.
+  # The @opentelemetry/exporter-prometheus package starts a standalone HTTP server
+  # (default port 9464) for Prometheus to scrape.
+  - job_name: "amrutam-telemedicine"
+    static_configs:
+      - targets: ["app:9464"]
+    metrics_path: /metrics
+    scrape_interval: 15s
